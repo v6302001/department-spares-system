@@ -246,6 +246,19 @@ UI_TEXT = {
         '目前沒有待保養設備。': 'Hiện không có thiết bị đến hạn bảo trì.',
         '設備資料與維修紀錄': 'Dữ liệu thiết bị và lịch sử bảo trì',
         '人員技能分布': 'Phân bố kỹ năng nhân sự',
+        '個人技能、培訓與考試紀錄': 'Kỹ năng, đào tạo và kết quả thi cá nhân',
+        '搜尋／選擇人員（可輸入工號或姓名）': 'Tìm kiếm / chọn nhân viên (có thể nhập mã hoặc họ tên)',
+        '在職狀態': 'Trạng thái làm việc',
+        '技能項目數': 'Số kỹ năng',
+        '培訓次數': 'Số lần đào tạo',
+        '累計培訓時數': 'Tổng số giờ đào tạo',
+        '考試次數': 'Số lần thi',
+        '考試通過率': 'Tỷ lệ thi đạt',
+        '技能清單': 'Danh sách kỹ năng',
+        '此員工尚無技能評估紀錄。': 'Nhân viên này chưa có hồ sơ đánh giá kỹ năng.',
+        '此員工尚無培訓紀錄。': 'Nhân viên này chưa có hồ sơ đào tạo.',
+        '此員工尚無考試紀錄。': 'Nhân viên này chưa có hồ sơ thi.',
+        '目前沒有可供選擇的人員資料。': 'Hiện chưa có hồ sơ nhân viên để lựa chọn.',
         '設備維修與異常概況': 'Tổng quan bảo trì và sự cố thiết bị',
         '維修時間': 'Thời gian bảo trì',
         '設備異常': 'Sự cố thiết bị',
@@ -1284,6 +1297,127 @@ def main_app():
             st.info("請先到「人員資料與技能」新增人員資料。")
         else:
             st.dataframe(people, use_container_width=True, hide_index=True)
+
+            # 個人技能／培訓／考試彙總：可在選單中直接搜尋工號或姓名
+            st.divider()
+            st.subheader("個人技能、培訓與考試紀錄")
+            with connect() as con:
+                person_rows = con.execute("""
+                    SELECT employee_code, full_name, department, position,
+                           skill_level, status
+                    FROM personnel_profiles
+                    ORDER BY employee_code
+                """).fetchall()
+
+            if person_rows:
+                person_options = {
+                    f"{r['employee_code']} | {r['full_name']}": r
+                    for r in person_rows
+                }
+                selected_person_label = st.selectbox(
+                    "搜尋／選擇人員（可輸入工號或姓名）",
+                    list(person_options.keys()),
+                    key="personnel_summary_person_select",
+                )
+                selected_person = person_options[selected_person_label]
+                selected_code = selected_person["employee_code"]
+
+                with connect() as con:
+                    skill_records_df = query_df("""
+                        SELECT r.skill_name AS 技能名稱,
+                               COALESCE(c.skill_category, '') AS 技能類別,
+                               r.skill_level AS 技能等級,
+                               r.assessed_date AS 評估日期,
+                               r.assessed_by AS 評估人員,
+                               r.notes AS 備註
+                        FROM personnel_skill_records r
+                        LEFT JOIN skill_catalog c ON c.skill_name = r.skill_name
+                        WHERE r.employee_code = %s
+                        ORDER BY r.skill_name
+                    """, con, params=(selected_code,))
+                    training_records_df = query_df("""
+                        SELECT training_date AS 培訓日期,
+                               training_topic AS 培訓主題,
+                               training_hours AS 培訓時數,
+                               result AS 培訓結果,
+                               trainer AS 講師,
+                               notes AS 備註
+                        FROM personnel_training_records
+                        WHERE employee_code = %s
+                        ORDER BY training_date DESC, id DESC
+                    """, con, params=(selected_code,))
+                    exam_records_df = query_df("""
+                        SELECT exam_date AS 考試日期,
+                               exam_name AS 考試項目,
+                               skill_name AS 相關技能,
+                               score AS 考試分數,
+                               max_score AS 滿分,
+                               passed AS 考試結果,
+                               examiner AS 考官,
+                               notes AS 備註
+                        FROM personnel_exam_records
+                        WHERE employee_code = %s
+                        ORDER BY exam_date DESC, id DESC
+                    """, con, params=(selected_code,))
+
+                st.markdown(
+                    f"**{selected_person['full_name']}**　"
+                    f"工號：`{selected_code}`　"
+                    f"部門：{selected_person['department'] or '未設定'}　"
+                    f"職位：{selected_person['position'] or '未設定'}"
+                )
+                st.caption(
+                    f"在職狀態：{selected_person['status']}｜"
+                    f"綜合技能等級：{selected_person['skill_level'] or '待評估'}"
+                )
+
+                training_count_person = len(training_records_df)
+                training_hours_person = (
+                    pd.to_numeric(training_records_df["培訓時數"], errors="coerce").fillna(0).sum()
+                    if not training_records_df.empty else 0
+                )
+                exam_count_person = len(exam_records_df)
+                passed_count_person = (
+                    int((exam_records_df["考試結果"].astype(str) == "通過").sum())
+                    if not exam_records_df.empty else 0
+                )
+                pass_rate_person = (
+                    passed_count_person / exam_count_person * 100
+                    if exam_count_person else 0
+                )
+                m1, m2, m3, m4, m5 = st.columns(5)
+                m1.metric("技能項目數", len(skill_records_df))
+                m2.metric("培訓次數", training_count_person)
+                m3.metric("累計培訓時數", f"{training_hours_person:,.1f} 小時")
+                m4.metric("考試次數", exam_count_person)
+                m5.metric("考試通過率", f"{pass_rate_person:.1f}%")
+
+                skill_tab, training_tab, exam_tab = st.tabs(
+                    ["技能清單", "培訓紀錄", "考試紀錄"]
+                )
+                with skill_tab:
+                    if skill_records_df.empty:
+                        st.info("此員工尚無技能評估紀錄。")
+                    else:
+                        st.dataframe(
+                            skill_records_df, use_container_width=True, hide_index=True
+                        )
+                with training_tab:
+                    if training_records_df.empty:
+                        st.info("此員工尚無培訓紀錄。")
+                    else:
+                        st.dataframe(
+                            training_records_df, use_container_width=True, hide_index=True
+                        )
+                with exam_tab:
+                    if exam_records_df.empty:
+                        st.info("此員工尚無考試紀錄。")
+                    else:
+                        st.dataframe(
+                            exam_records_df, use_container_width=True, hide_index=True
+                        )
+            else:
+                st.info("目前沒有可供選擇的人員資料。")
 
     elif page == "人員資料與技能":
         st.title("人員資料與技能")
