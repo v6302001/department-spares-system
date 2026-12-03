@@ -2325,6 +2325,30 @@ def main_app():
                 a.closed_at AS 結案時間,a.reported_by AS 登錄帳號
                 FROM equipment_abnormalities a JOIN equipment e ON e.id=a.equipment_id
                 ORDER BY a.occurred_at DESC,a.id DESC""", con)
+        # 匯出完整設備異常紀錄（與畫面顯示相同欄位及排序）
+        if not df.empty:
+            abnormal_excel = io.BytesIO()
+            with pd.ExcelWriter(abnormal_excel, engine="openpyxl") as writer:
+                df.to_excel(writer, index=False, sheet_name="設備異常紀錄")
+                ws = writer.sheets["設備異常紀錄"]
+                ws.freeze_panes = "A2"
+                ws.auto_filter.ref = ws.dimensions
+                # 依標題及資料內容調整欄寬，並限制過長文字欄位寬度。
+                for col_cells in ws.columns:
+                    col_letter = col_cells[0].column_letter
+                    max_len = max((len(str(cell.value)) if cell.value is not None else 0) for cell in col_cells)
+                    ws.column_dimensions[col_letter].width = min(max(max_len + 2, 12), 48)
+            abnormal_excel.seek(0)
+            st.download_button(
+                label="下載設備異常紀錄 Excel",
+                data=abnormal_excel.getvalue(),
+                file_name=f"設備異常紀錄_{date.today():%Y%m%d}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                key="download_equipment_abnormalities_excel",
+                use_container_width=False,
+            )
+        else:
+            st.info("目前沒有設備異常紀錄可供下載。")
         st.dataframe(df, use_container_width=True, hide_index=True)
         with connect() as con:
             abnormal_rows = con.execute("SELECT a.*,e.equipment_code,e.equipment_name FROM equipment_abnormalities a JOIN equipment e ON e.id=a.equipment_id ORDER BY a.occurred_at DESC,a.id DESC").fetchall()
